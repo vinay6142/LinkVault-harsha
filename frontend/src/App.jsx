@@ -237,6 +237,7 @@ const UploadPage = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
+  const [copied, setCopied] = useState(false);
   const navigate = useNavigate();
 
   const expiresHelp = useMemo(() => {
@@ -343,8 +344,25 @@ const UploadPage = () => {
   const handleCopy = async (value) => {
     try {
       await navigator.clipboard.writeText(value);
-    } catch (_) {
-      // ignore
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (error) {
+      console.error('Copy failed:', error);
+      // Fallback for older browsers
+      const textArea = document.createElement('textarea');
+      textArea.value = value;
+      textArea.style.position = 'fixed';
+      textArea.style.left = '-999999px';
+      document.body.appendChild(textArea);
+      textArea.select();
+      try {
+        document.execCommand('copy');
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      } catch (err) {
+        console.error('Fallback copy failed:', err);
+      }
+      document.body.removeChild(textArea);
     }
   };
 
@@ -480,7 +498,7 @@ const UploadPage = () => {
               </PrimaryButton>
               {result?.url && (
                 <GhostButton type="button" onClick={() => handleCopy(result.url)}>
-                  Copy link
+                  {copied ? '✓ Copied!' : 'Copy link'}
                 </GhostButton>
               )}
               {result?.id && (
@@ -504,7 +522,7 @@ const UploadPage = () => {
               </div>
               <div className="flex flex-wrap gap-2">
                 <PrimaryButton type="button" onClick={() => handleCopy(result.url)}>
-                  Copy link
+                  {copied ? '✓ Copied!' : 'Copy link'}
                 </PrimaryButton>
                 <GhostButton type="button" onClick={() => navigate(`/view/${result.id}`)}>
                   View content

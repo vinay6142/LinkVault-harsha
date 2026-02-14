@@ -188,11 +188,13 @@ app.post("/api/auth/logout", (req, res) => {
 
 app.get("/api/auth/me", authMiddleware, async (req, res) => {
   try {
-    const user = await User.findById(req.userId).select("-password");
+    const user = await User.findById(req.userId);
     if (!user) {
       return res.status(404).json({ message: "User not found." });
     }
-    return res.status(200).json({ user });
+    // Remove password from response
+    const { password, ...userWithoutPassword } = user;
+    return res.status(200).json({ user: userWithoutPassword });
   } catch (error) {
     console.error("Get user error:", error);
     return res.status(500).json({ message: "Failed to get user." });
@@ -202,12 +204,16 @@ app.get("/api/auth/me", authMiddleware, async (req, res) => {
 app.get("/api/user/uploads", authMiddleware, async (req, res) => {
   try {
     console.log("Fetching uploads for user:", req.userId);
-    const uploads = await Upload.find({ userId: String(req.userId) })
-      .sort({ createdAt: -1 })
-      .select("-textContent -filePath");
+    const uploads = await Upload.find({ userId: String(req.userId) });
     
-    console.log("Found uploads:", uploads.length);
-    return res.status(200).json({ uploads });
+    // Remove sensitive fields
+    const sanitizedUploads = uploads.map(u => {
+      const { textContent, filePath, ...rest } = u;
+      return rest;
+    });
+    
+    console.log("Found uploads:", sanitizedUploads.length);
+    return res.status(200).json({ uploads: sanitizedUploads });
   } catch (error) {
     console.error("Get uploads error:", error);
     return res.status(500).json({ message: "Failed to get uploads." });
@@ -327,7 +333,7 @@ app.get("/api/content/:id", async (req, res) => {
           // ignore
         }
       }
-      await Upload.deleteOne({ _id: record._id });
+      await Upload.deleteOne({ id: record.id });
       return res.status(403).json({ message: "Invalid or expired link." });
     }
 
@@ -358,13 +364,12 @@ app.get("/api/content/:id", async (req, res) => {
           // ignore
         }
       }
-      await Upload.deleteOne({ _id: record._id });
+      await Upload.deleteOne({ id: record.id });
       return res.status(403).json({ message: "View limit reached." });
     }
 
     // Increment view count
-    record.viewCount += 1;
-    await record.save();
+    await Upload.findByIdAndUpdate(record.id, { $inc: { viewCount: 1 } });
 
     // Delete if one-time view
     if (record.isOneTime || (record.maxViews && record.viewCount >= record.maxViews)) {
@@ -376,7 +381,7 @@ app.get("/api/content/:id", async (req, res) => {
             // ignore
           }
         }
-        await Upload.deleteOne({ _id: record._id });
+        await Upload.deleteOne({ id: record.id });
       }, 5000); // Delete after 5 seconds to allow download
     }
 
@@ -417,7 +422,7 @@ app.delete("/api/content/:id", optionalAuth, async (req, res) => {
       }
     }
 
-    await Upload.deleteOne({ _id: record._id });
+    await Upload.deleteOne({ id: record.id });
     return res.status(200).json({ message: "Content deleted successfully." });
   } catch (error) {
     console.error("Delete error:", error);
@@ -443,7 +448,7 @@ app.get("/api/content/:id/download", async (req, res) => {
           // ignore
         }
       }
-      await Upload.deleteOne({ _id: record._id });
+      await Upload.deleteOne({ id: record.id });
       return res.status(403).json({ message: "Invalid or expired link." });
     }
 
