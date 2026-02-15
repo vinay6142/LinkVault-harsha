@@ -239,3 +239,4 @@ Indexes on: expiresAt, userId
 - 500 - Server error
 
 # LinkVault
+# LinkVault
