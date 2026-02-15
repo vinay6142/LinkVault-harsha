@@ -86,12 +86,18 @@ const User = {
     } else if (query._id) {
       stmt = db.prepare("SELECT * FROM users WHERE id = ?");
       result = stmt.get(query._id);
+    } else if (query.$or) {
+      const email = query.$or[0]?.email;
+      const username = query.$or[1]?.username;
+      stmt = db.prepare("SELECT * FROM users WHERE email = ? OR username = ?");
+      result = stmt.get(email?.toLowerCase() || '', username || '');
     }
     
     if (!result) return null;
     
     return {
       _id: result.id.toString(),
+      id: result.id,
       username: result.username,
       email: result.email,
       password: result.password,
@@ -107,6 +113,7 @@ const User = {
     
     return {
       _id: result.id.toString(),
+      id: result.id,
       username: result.username,
       email: result.email,
       password: result.password,
@@ -117,37 +124,7 @@ const User = {
 
 // Upload model
 const Upload = {
-  async create(data) {
-    const stmt = db.prepare(`
-      INSERT INTO uploads (
-        id, type, textContent, filePath, fileName, mimeType, 
-        sizeBytes, createdAt, expiresAt, password, viewCount, 
-        maxViews, isOneTime, userId
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    
-    const now = Date.now();
-    const result = stmt.run(
-      data.id,
-      data.type,
-      data.textContent || null,
-      data.filePath || null,
-      data.fileName || null,
-      data.mimeType || null,
-      data.sizeBytes || null,
-      data.createdAt ? data.createdAt.getTime() : now,
-      data.expiresAt.getTime(),
-      data.password || null,
-      data.viewCount || 0,
-      data.maxViews || null,
-      data.isOneTime ? 1 : 0,
-      data.userId || null
-    );
-    
-    return this.findOne({ id: data.id });
-  },
-
-  async findOne(query) {
+  findOne: (query) => {
     let stmt;
     let result;
     
@@ -158,53 +135,58 @@ const Upload = {
     
     if (!result) return null;
     
-    return this._toObject(result);
+    return Upload._toObject(result);
   },
 
-  async find(query) {
-    let stmt;
-    let results;
-    
+  find: (query) => {
     if (query.userId) {
-      stmt = db.prepare("SELECT * FROM uploads WHERE userId = ? ORDER BY createdAt DESC");
-      results = stmt.all(query.userId);
-    } else if (query.expiresAt && query.expiresAt.$lt) {
-      stmt = db.prepare("SELECT * FROM uploads WHERE expiresAt < ?");
-      results = stmt.all(query.expiresAt.$lt.getTime());
-    } else {
-      stmt = db.prepare("SELECT * FROM uploads ORDER BY createdAt DESC");
-      results = stmt.all();
+      const rows = db.prepare("SELECT * FROM uploads WHERE userId = ? ORDER BY createdAt DESC").all(query.userId);
+      return rows.map(row => Upload._toObject(row));
     }
-    
-    return results.map(r => this._toObject(r));
-  },
-
-  async findByIdAndUpdate(id, update) {
-    const setters = [];
-    const values = [];
-    
-    if (update.$inc && update.$inc.viewCount !== undefined) {
-      setters.push("viewCount = viewCount + ?");
-      values.push(update.$inc.viewCount);
+    // Find uploads that are expired
+    if (query.expiresAt && query.expiresAt.$lte) {
+        const rows = db.prepare("SELECT * FROM uploads WHERE expiresAt <= ?").all(query.expiresAt.$lte);
+        return rows.map(row => Upload._toObject(row));
     }
-    
-    if (setters.length === 0) return this.findOne({ id });
-    
-    values.push(id);
-    const stmt = db.prepare(`UPDATE uploads SET ${setters.join(", ")} WHERE id = ?`);
-    stmt.run(...values);
-    
-    return this.findOne({ id });
+    if (query.expiresAt && query.expiresAt.$lt) {
+        const rows = db.prepare("SELECT * FROM uploads WHERE expiresAt < ?").all(query.expiresAt.$lt);
+        return rows.map(row => Upload._toObject(row));
+    }
+    return [];
   },
-
-  async deleteOne(query) {
-    if (query.id) {
+  create: (data) => {
+    const {
+      id, type, createdAt, expiresAt, viewCount, userId, password, 
+      maxViews, isOneTime, textContent, filePath, fileName, mimeType, sizeBytes
+    } = data;
+    
+    const stmt = db.prepare(`
+      INSERT INTO uploads (
+        id, type, createdAt, expiresAt, viewCount, userId, password, maxViews, 
+        isOneTime, textContent, filePath, fileName, mimeType, sizeBytes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    
+    stmt.run(
+      id, type, createdAt.toISOString(), expiresAt.toISOString(), viewCount, 
+      userId || null, password || null, maxViews || null, isOneTime ? 1 : 0, 
+      textContent || null, filePath || null, fileName || null, mimeType || null, sizeBytes || null
+    );
+    return { ...data }; // Return the original data as confirmation
+  },
+  deleteOne: (query) => {
+      if (query.id) {
       const stmt = db.prepare("DELETE FROM uploads WHERE id = ?");
       stmt.run(query.id);
     }
   },
-
-  async deleteMany(query) {
+  findByIdAndUpdate: (id, update) => {
+    if (update.$inc && update.$inc.viewCount) {
+      const stmt = db.prepare("UPDATE uploads SET viewCount = viewCount + ? WHERE id = ?");
+      stmt.run(update.$inc.viewCount, id);
+    }
+  },
+  deleteMany: (query) => {
     if (query.expiresAt && query.expiresAt.$lt) {
       const stmt = db.prepare("DELETE FROM uploads WHERE expiresAt < ?");
       const result = stmt.run(query.expiresAt.$lt.getTime());
@@ -212,7 +194,6 @@ const Upload = {
     }
     return { deletedCount: 0 };
   },
-
   _toObject(row) {
     return {
       id: row.id,

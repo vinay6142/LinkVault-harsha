@@ -4,7 +4,8 @@ const { Upload } = require("./db");
 const cleanupExpired = async () => {
   try {
     const now = new Date();
-    const expired = await Upload.find({ expiresAt: { $lte: now } });
+    // Pass date as ISO string for SQLite compatibility
+    const expired = await Upload.find({ expiresAt: { $lte: now.toISOString() } });
     
     for (const item of expired) {
       if (item.type === "file" && item.filePath) {
@@ -14,7 +15,7 @@ const cleanupExpired = async () => {
           // ignore missing files
         }
       }
-      await Upload.deleteOne({ _id: item._id });
+      await Upload.deleteOne({ id: item.id });
     }
     
     if (expired.length > 0) {

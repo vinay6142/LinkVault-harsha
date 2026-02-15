@@ -1,8 +1,19 @@
 import { Routes, Route, Link, useNavigate, useParams } from "react-router-dom";
-import { useMemo, useState, useEffect, createContext, useContext } from "react";
+import { useMemo, useState, useEffect, useRef, createContext, useContext } from "react";
 import Logo from "./Logo";
 
-const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3000";
+// Auto-detect API base URL based on current hostname
+const getApiBase = () => {
+  if (import.meta.env.VITE_API_BASE) {
+    return import.meta.env.VITE_API_BASE;
+  }
+  
+  // Use the same hostname as the frontend, but port 3000
+  const hostname = window.location.hostname;
+  return `http://${hostname}:3000`;
+};
+
+const API_BASE = getApiBase();
 
 console.log("API_BASE:", API_BASE);
 
@@ -549,6 +560,7 @@ const ContentPage = () => {
   const [password, setPassword] = useState("");
   const [passwordError, setPasswordError] = useState("");
   const navigate = useNavigate();
+  const fetchedRef = useRef(false);
 
   const loadContent = async (pwd = "") => {
     try {
@@ -584,6 +596,9 @@ const ContentPage = () => {
   };
 
   useEffect(() => {
+    // Prevent double-fetch in React StrictMode
+    if (fetchedRef.current) return;
+    fetchedRef.current = true;
     loadContent();
   }, [id]);
 

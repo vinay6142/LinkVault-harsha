@@ -40,7 +40,19 @@ const upload = multer({
 });
 
 app.use(cors({ 
-  origin: ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://10.145.81.222:5173'],
+  origin: function(origin, callback) {
+    // Allow requests with no origin (like mobile apps or curl requests)
+    if (!origin) return callback(null, true);
+    
+    const allowedOrigins = ['http://localhost:5173', 'http://127.0.0.1:5173'];
+    
+    // Allow any origin from the local network (10.x.x.x)
+    if (origin.startsWith('http://10.') || allowedOrigins.includes(origin)) {
+      callback(null, true);
+    } else {
+      callback(new Error('Not allowed by CORS'));
+    }
+  },
   credentials: true 
 }));
 app.use(cookieParser());
@@ -118,23 +130,27 @@ app.post("/api/auth/register", async (req, res) => {
     const user = await User.create({
       username,
       email,
-      password: hashedPassword
+      password: hashedPassword,
     });
 
-    const token = generateToken(user._id);
+    const token = generateToken(user.id);
+    console.log("=== REGISTER: Setting cookie for user", user.id);
     res.cookie("token", token, {
       httpOnly: true,
       maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-      sameSite: "lax"
+      sameSite: "strict",
+      path: "/"
     });
+
+    console.log("=== REGISTER: Cookie set, sending response");
 
     return res.status(201).json({
       user: {
-        id: user._id,
+        id: user.id,
         username: user.username,
-        email: user.email
+        email: user.email,
       },
-      token
+      token,
     });
   } catch (error) {
     console.error("Register error:", error);
@@ -160,16 +176,20 @@ app.post("/api/auth/login", async (req, res) => {
       return res.status(401).json({ message: "Invalid credentials." });
     }
 
-    const token = generateToken(user._id);
+    const token = generateToken(user.id);
+    console.log("=== LOGIN: Setting cookie for user", user.id);
     res.cookie("token", token, {
       httpOnly: true,
       maxAge: 7 * 24 * 60 * 60 * 1000,
-      sameSite: "lax"
+      sameSite: "strict",
+      path: "/"
     });
+
+    console.log("=== LOGIN: Cookie set, sending response");
 
     return res.status(200).json({
       user: {
-        id: user._id,
+        id: user.id,
         username: user.username,
         email: user.email
       },
@@ -192,9 +212,13 @@ app.get("/api/auth/me", authMiddleware, async (req, res) => {
     if (!user) {
       return res.status(404).json({ message: "User not found." });
     }
-    // Remove password from response
-    const { password, ...userWithoutPassword } = user;
-    return res.status(200).json({ user: userWithoutPassword });
+    return res.status(200).json({ 
+      user: {
+        id: user.id,
+        username: user.username,
+        email: user.email
+      }
+    });
   } catch (error) {
     console.error("Get user error:", error);
     return res.status(500).json({ message: "Failed to get user." });
@@ -204,12 +228,17 @@ app.get("/api/auth/me", authMiddleware, async (req, res) => {
 app.get("/api/user/uploads", authMiddleware, async (req, res) => {
   try {
     console.log("Fetching uploads for user:", req.userId);
+    // Query with a string to match the TEXT column type
     const uploads = await Upload.find({ userId: String(req.userId) });
     
-    // Remove sensitive fields
+    // Remove sensitive fields and add hasPassword
     const sanitizedUploads = uploads.map(u => {
-      const { textContent, filePath, ...rest } = u;
-      return rest;
+      const { textContent, filePath, password, ...rest } = u;
+      return {
+        ...rest,
+        id: u.id, // ensure id is present
+        hasPassword: !!password
+      };
     });
     
     console.log("Found uploads:", sanitizedUploads.length);
@@ -225,6 +254,11 @@ app.get("/api/health", (req, res) => {
 });
 
 app.post("/api/upload", optionalAuth, upload.single("file"), async (req, res) => {
+  console.log("=== UPLOAD REQUEST ===");
+  console.log("req.userId:", req.userId);
+  console.log("cookies:", req.cookies);
+  console.log("Authorization header:", req.headers.authorization);
+  
   const parsed = uploadSchema.safeParse({
     text: req.body?.text,
     expiresAt: req.body?.expiresAt,
@@ -267,7 +301,7 @@ app.post("/api/upload", optionalAuth, upload.single("file"), async (req, res) =>
 
     // Associate with user if logged in
     if (req.userId) {
-      uploadData.userId = String(req.userId);
+      uploadData.userId = String(req.userId); // Store as string to match TEXT column
       console.log("Upload associated with user:", req.userId);
     }
 
@@ -355,7 +389,7 @@ app.get("/api/content/:id", async (req, res) => {
       }
     }
 
-    // Check max views
+    // Check max views BEFORE incrementing
     if (record.maxViews && record.viewCount >= record.maxViews) {
       if (record.type === "file" && record.filePath) {
         try {
@@ -368,11 +402,12 @@ app.get("/api/content/:id", async (req, res) => {
       return res.status(403).json({ message: "View limit reached." });
     }
 
-    // Increment view count
+    // Increment view count only after all checks pass
     await Upload.findByIdAndUpdate(record.id, { $inc: { viewCount: 1 } });
 
-    // Delete if one-time view
-    if (record.isOneTime || (record.maxViews && record.viewCount >= record.maxViews)) {
+    // Check if should delete after this view (using the OLD viewCount + 1)
+    const newViewCount = record.viewCount + 1;
+    if (record.isOneTime || (record.maxViews && newViewCount >= record.maxViews)) {
       setTimeout(async () => {
         if (record.type === "file" && record.filePath) {
           try {
@@ -382,7 +417,7 @@ app.get("/api/content/:id", async (req, res) => {
           }
         }
         await Upload.deleteOne({ id: record.id });
-      }, 5000); // Delete after 5 seconds to allow download
+      }, 10000); // Delete after 10 seconds to allow download/viewing
     }
 
     return res.status(200).json(sanitizeRecord(record));
@@ -392,7 +427,7 @@ app.get("/api/content/:id", async (req, res) => {
   }
 });
 
-app.delete("/api/content/:id", optionalAuth, async (req, res) => {
+app.delete("/api/content/:id", authMiddleware, async (req, res) => {
   const { id } = req.params;
   
   try {
@@ -402,17 +437,15 @@ app.delete("/api/content/:id", optionalAuth, async (req, res) => {
       return res.status(404).json({ message: "Content not found." });
     }
 
-    // Check if user owns this upload (if it has a userId)
-    if (record.userId) {
-      // This upload belongs to a user, require authentication
-      if (!req.userId) {
-        return res.status(401).json({ message: "Authentication required to delete this content." });
-      }
-      if (String(record.userId) !== String(req.userId)) {
-        return res.status(403).json({ message: "You don't have permission to delete this." });
-      }
+    // Anonymous uploads have no userId and can't be manually deleted
+    if (!record.userId) {
+        return res.status(403).json({ message: "Anonymous content cannot be manually deleted." });
     }
-    // Anonymous uploads (no userId) can be deleted by anyone
+
+    // Authenticated uploads can only be deleted by their owner
+    if (String(record.userId) !== String(req.userId)) {
+      return res.status(403).json({ message: "You don't have permission to delete this." });
+    }
 
     if (record.type === "file" && record.filePath) {
       try {
