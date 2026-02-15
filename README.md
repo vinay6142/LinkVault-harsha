@@ -240,3 +240,4 @@ Indexes on: expiresAt, userId
 
 # LinkVault
 # LinkVault
+# LinkVault
